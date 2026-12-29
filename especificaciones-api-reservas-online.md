@@ -92,7 +92,7 @@ No hay un formato único. Según el punto donde falla:
 |---|---|---|
 | Firma HMAC inválida | 400 | `{"error":"No autorizado"}` |
 | `$request->validate()` (agenda-web, servicios-por-categoria, frontend-logs) | 422 | `{"message":"...", "errors":{"campo":["..."]}}` |
-| `Validator::make` en generate-link | 422 | `{"success":false, "errors":["texto", "texto"]}` |
+| `Validator::make` en generate-link | 422 | `{"success":false, "message":"primer error", "errors":["texto", "texto"]}` |
 | Validación de `/api/cliente/{documento}` | 422 | `{"success":false, "message":"...", "errors":{"documento":["..."]}}` |
 | Regla de negocio (pagos) | 422 | `{"success":false, "message":"...", "errors":[]}` o con `"data":[]` |
 | Excepción atrapada (pagos) | 500 | `{"success":false, "errors":["mensaje de la excepción"]}` |
@@ -413,7 +413,7 @@ Aparta el cupo y crea el link de pago.
 | `nombres`, `apellidos` | obligatorios, solo letras y espacios, máximo 50 |
 | `valor_abono` | obligatorio, numérico, mínimo 1000 |
 | `telefono` | opcional, 7 a 10 dígitos |
-| `whatsapp` | opcional, exactamente 10 dígitos |
+| `whatsapp` | opcional, máximo 20 caracteres: un número (7 a 15 dígitos, `+` inicial opcional) o un nombre de usuario de WhatsApp (3 o más letras, números, `.` o `_`, con al menos una letra y `@` inicial opcional). Ejemplos: `3003218560`, `@LUZMARINA123` |
 | `correo` | opcional, correo válido cuyo dominio exista (se consulta DNS) |
 | `fecha_nacimiento` | opcional; se normaliza a `YYYY-MM-DD` |
 | `instagram`, `ciudad`, `direccion` | opcionales, texto (100, 100 y 200 caracteres) |
@@ -446,14 +446,14 @@ Pasos del servidor:
 
 | HTTP | Cuerpo | Cuándo |
 |---|---|---|
-| 422 | `{"success":false,"errors":["...","..."]}` | validación de campos (sin `message`) |
+| 422 | `{"success":false,"message":"...","errors":["...","..."]}` | validación de campos (`message` es el primer error) |
 | 422 | `{"success":false,"message":"El cliente con identificación N tiene una transacción en curso","errors":[]}` | hay otra transacción viva de ese documento |
 | 422 | `{"success":false,"message":"La agenda seleccionada no se encuentra disponible","errors":[]}` | el cupo ya no está libre |
 | 422 | `{"success":false,"errors":...}` | Bold rechazó la creación del link (se revierte el apartado) |
 | 200 | `{"success":false,"errors":["Se ha producido un error N en la base de datos"],"errorMessage":"..."}` | error de base de datos |
 | 500 | `{"success":false,"errors":["..."]}` | cualquier otra excepción |
 
-El landing muestra `message` cuando existe; en los errores de validación no existe y muestra un texto genérico.
+El landing muestra `message` cuando existe. Los errores de validación lo traen desde el 2026-12-29 (antes el usuario veía un texto genérico).
 
 ### 6.2 `GET /api/payment/validate/{link}`
 
@@ -548,7 +548,9 @@ Se responde a Bold antes de procesar, porque Bold exige respuesta en menos de 2 
 
 Al terminar el pago, Bold redirige el navegador a `CALLBACK_URL` con `?bold-order-id=LNK_xxx&bold-tx-status=...`. Esa URL debe ser una ruta del backend que redirija a `{landing}/#/validar-pago?bold-order-id=LNK_xxx&bold-tx-status=...`; el landing solo lee `bold-order-id`.
 
-En `routes/web.php` del repositorio solo está `/prueba-bold`, que redirige a `http://localhost:4200/#/validar-pago`. La ruta `/bold-callback` que mencionan los documentos del landing (hacia `https://soscentrocapilar.com`) no está en el repositorio.
+En `routes/web.php` hay dos rutas, que solo reenvían esos dos parámetros: `/bold-callback` (producción, `CALLBACK_URL=https://sos.fhernandez-dev.com/bold-callback`) redirige a `https://soscentrocapilar.com/#/validar-pago`, y `/prueba-bold` (local) redirige a `http://localhost:4200/#/validar-pago`. Hasta el 2026-12-29 `/bold-callback` existía solo en el servidor.
+
+En las pruebas del 2026-12-29 (sandbox) Bold devolvió `bold-order-id` vacío dos veces seguidas, y la documentación de Bold no menciona ese parámetro para el Link de pagos. Con el identificador vacío el landing muestra "No se encontró el identificador de la transacción" aunque el pago esté aprobado. Ver `plan-mejoras-pasarela-bold.md` (repositorio appsos).
 
 ### 6.7 Job `ValidarTransaction`
 
@@ -624,7 +626,7 @@ Los valores no se documentan aquí.
 
 ## 9. Diferencias conocidas y pendientes
 
-Encontradas al comparar el código de los dos repositorios el 2026-12-29. Ninguna está corregida.
+Encontradas al comparar el código de los dos repositorios el 2026-12-29. Ninguna está corregida, salvo las que lo dicen.
 
 **Afectan el flujo de pago**
 
@@ -648,13 +650,13 @@ Encontradas al comparar el código de los dos repositorios el 2026-12-29. Ningun
 12. Las respuestas de éxito de `generate-link` y `validate` traen la clave residual `"0": 200`, y los errores de base de datos en esos dos endpoints responden HTTP 200 con `success: false`.
 13. `nombres` y `apellidos` se validan con máximo 50 caracteres pero las columnas de `transaccion_bold` y `clientes` son de 30.
 14. **Fechas en UTC.** El landing envía objetos `Date`, que se serializan como `2026-12-30T05:00:00.000Z`; el backend toma la fecha de ese texto sin convertir zona horaria. Con fechas elegidas en el calendario (medianoche local) coincide, pero la consulta inicial de `agenda-web` usa la hora actual y, después de las 7:00 p. m. en Colombia, pide el día siguiente.
-15. `whatsapp` exige 10 dígitos y `telefono` acepta de 7 a 10; el landing envía el teléfono como WhatsApp cuando este va vacío, así que un teléfono de 7 dígitos produce 422.
+15. **Corregido el 2026-12-29.** `whatsapp` exigía exactamente 10 dígitos: fallaba con un teléfono de 7 dígitos (el landing envía el teléfono como WhatsApp cuando este va vacío) y con los clientes que el ERP tiene guardados con usuario de WhatsApp (`@NOMBRE`). Ahora acepta número o usuario (ver 6.1). Queda pendiente en el landing: el campo WhatsApp es `type="tel"`, así que en el celular solo ofrece el teclado numérico y no deja escribir un usuario.
 
 **Documentos desactualizados**
 
 16. `especificaciones-api-agenda-web-flujo-completo.md`: la respuesta de `GET /api/sedes/{id}` (es un arreglo plano filtrado por ciudad), el body de `agenda-web` (los campos son `sede_id`, `tipo_servicio_id`, `servicio_id`), el formato de la hora (`"9:30am"`, no `"09:00:00"`), el estado `ACTIVE` en la validación (hoy es un 422) y el uso de `sendBeacon` para abandonar.
 17. `INSTRUCCIONES_API_PROMOCIONES.md` (solo en el landing): la autenticación es HMAC, no `Authorization: Bearer`.
-18. `analisis-errores-bold-callback-backend.md` y `plan-fix-redireccion-bold-safari.md` hablan de la ruta `/bold-callback`, que no está en el repositorio del backend.
+18. **Corregido el 2026-12-29.** La ruta `/bold-callback` de la que hablan `analisis-errores-bold-callback-backend.md` y `plan-fix-redireccion-bold-safari.md` existía solo en el servidor de producción; ya está en el repositorio del backend.
 19. Las copias de `especificaciones-api-servicio-por-id.md`, `especificaciones-api-servicios-frontend.md`, `especificaciones-servicios-web.md` y `backend-frontend-logs.md` difieren entre los dos repositorios. La de appsos tiene lo más reciente de las tres primeras (sección `imagen`, `web.duracion`, `white-space: pre-wrap`); la del landing tiene lo más reciente de `backend-frontend-logs.md` (columna `frontend_id`, que es lo que hace el código).
 
 ---
